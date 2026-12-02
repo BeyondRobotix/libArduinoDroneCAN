@@ -1208,14 +1208,48 @@ void DroneCAN::handle_begin_firmware_update(CanardRxTransfer *transfer)
 */
 void DroneCAN::begin_firmware_download(uint8_t server_node_id, const char *remote_path)
 {
+    // A reply to a read from an earlier attempt can still be on its way, so
+    // keep the transfer ID sequence and its quarantine going (see
+    // send_firmware_read()); restarting the IDs at 0 would let it alias.
+    abandon_firmware_read();
+    const uint8_t transfer_id = fwupdate.transfer_id;
     memset(&fwupdate, 0, sizeof(fwupdate));
+    fwupdate.transfer_id = transfer_id;
     fwupdate.node_id = server_node_id;
     strncpy(fwupdate.path, remote_path, sizeof(fwupdate.path) - 1);
+}
+
+void DroneCAN::firmware_download_finish()
+{
+    abandon_firmware_read();
+    fwupdate.node_id = 0;
+}
+
+/*
+    The read in flight got no reply in time and is given up on. Its reply may
+    still come, so its transfer ID is quarantined: see send_firmware_read().
+*/
+void DroneCAN::abandon_firmware_read()
+{
+    if (fwupdate.read_in_flight)
+    {
+        fw_tid_quarantined_ |= 1UL << fwupdate.read_tid;
+        fw_tid_abandoned_ms_[fwupdate.read_tid] = millis();
+        fwupdate.read_in_flight = false;
+    }
 }
 
 /*
     send a read for a firmware update. This asks the client (firmware
     server) for a piece of the new firmware
+
+    A reply is matched to its read by the 5-bit transfer ID alone, and the
+    FileRead response doesn't carry the offset. A read that times out is
+    retried with the next ID, but its reply can still arrive. If it arrived
+    32 reads later it would carry the ID of the read then in flight, and be
+    taken as that read's data: written at the wrong offset, or, if short,
+    taken for EOF, committing a partial image. So the ID of a read given up
+    on is not reused until FW_TID_QUARANTINE_MS has passed.
 */
 void DroneCAN::send_firmware_read(void)
 {
@@ -1226,6 +1260,26 @@ void DroneCAN::send_firmware_read(void)
         return;
     }
     fwupdate.last_read_ms = now;
+
+    // No reply in 750 ms: this read replaces the one in flight.
+    abandon_firmware_read();
+
+    // Skip transfer IDs still in quarantine. If every one is, the server is
+    // answering nothing in time; wait rather than risk a match.
+    uint8_t skipped = 0;
+    while (fw_tid_quarantined_ & (1UL << fwupdate.transfer_id))
+    {
+        if (now - fw_tid_abandoned_ms_[fwupdate.transfer_id] >= FW_TID_QUARANTINE_MS)
+        {
+            fw_tid_quarantined_ &= ~(1UL << fwupdate.transfer_id);
+            break;
+        }
+        if (++skipped == 32)
+        {
+            return;
+        }
+        fwupdate.transfer_id = (fwupdate.transfer_id + 1) % 32;
+    }
 
     uint8_t buffer[UAVCAN_PROTOCOL_FILE_READ_REQUEST_MAX_SIZE];
 
@@ -1252,7 +1306,12 @@ void DroneCAN::send_firmware_read(void)
         .canfd = canfd_default_,
 #endif
     };
-    canardRequestOrRespondObj(&canard, fwupdate.node_id, &transfer_object);
+    const uint8_t read_tid = fwupdate.transfer_id;
+    if (canardRequestOrRespondObj(&canard, fwupdate.node_id, &transfer_object) > 0)
+    {
+        fwupdate.read_tid = read_tid;
+        fwupdate.read_in_flight = true;
+    }
 }
 
 /*
@@ -1260,10 +1319,11 @@ void DroneCAN::send_firmware_read(void)
 */
 void DroneCAN::handle_file_read_response(CanardRxTransfer *transfer)
 {
-    if ((transfer->transfer_id + 1) % 32 != fwupdate.transfer_id ||
+    if (!fwupdate.read_in_flight ||
+        transfer->transfer_id != fwupdate.read_tid ||
         transfer->source_node_id != fwupdate.node_id)
     {
-        /* not for us */
+        /* not for the read in flight */
         return;
     }
     struct uavcan_protocol_file_ReadResponse pkt;
@@ -1272,6 +1332,7 @@ void DroneCAN::handle_file_read_response(CanardRxTransfer *transfer)
         /* bad packet */
         return;
     }
+    fwupdate.read_in_flight = false;
     if (pkt.error.value != UAVCAN_PROTOCOL_FILE_ERROR_OK)
     {
         /* read failed */
