@@ -47,6 +47,39 @@ static const uint64_t crc64_we_nibble[16] = {
 };
 #endif
 
+/*
+    Read and clear the MCU's reset-cause flags, once per boot. BR_bootloader
+    leaves them set for the app, and holds an app that a watchdog reset before
+    it had marked itself OK (mark_firmware_ok()). Left set, they make the next
+    ordinary reset (RestartNode, NRST) look like that early crash, and a good
+    firmware is held in the bootloader. AP_Periph clears them at HAL init.
+    Only the app init()s call this; watchdog_reset() keeps the answer for
+    sketches, which can no longer get it from IWatchdog.isReset().
+*/
+static bool watchdog_reset_ = false;
+
+static void take_reset_cause()
+{
+    static bool taken = false;
+    if (taken)
+    {
+        return;
+    }
+    taken = true;
+#if defined(STM32H7xx) || defined(STM32H7)
+    watchdog_reset_ = (RCC->RSR & RCC_RSR_IWDG1RSTF) != 0;
+    RCC->RSR |= RCC_RSR_RMVF;
+#else
+    watchdog_reset_ = (RCC->CSR & RCC_CSR_IWDGRSTF) != 0;
+    RCC->CSR |= RCC_CSR_RMVF;
+#endif
+}
+
+bool DroneCAN::watchdog_reset()
+{
+    return watchdog_reset_;
+}
+
 void DroneCAN::compute_image_crc()
 {
 #ifdef DRONECAN_NO_IMAGE_CRC
@@ -92,6 +125,7 @@ void DroneCAN::init(CanardOnTransferReception onTransferReceived,
     canfd_default_ = (mode != CanMode::Classic);
     persist_on_set_ = persist_on_set;
     mark_firmware_ok_ = true;
+    take_reset_cause();
     dronecan_can_init(mode, (uint8_t)port);
 
     strncpy(this->node_name, name, sizeof(this->node_name));
@@ -174,6 +208,7 @@ void DroneCAN::init(const std::vector<parameter> &param_list,
     canfd_default_ = (mode != CanMode::Classic);
     persist_on_set_ = persist_on_set;
     mark_firmware_ok_ = true;
+    take_reset_cause();
     dronecan_can_init(mode, (uint8_t)port);
 
     strncpy(this->node_name, name, sizeof(this->node_name));
