@@ -71,7 +71,17 @@ private:
         uint32_t last_read_ms;
         int fd;
         uint32_t offset;
+        uint8_t read_tid;     // transfer ID of the read in flight
+        bool read_in_flight;
     } fwupdate;
+
+    // Transfer IDs of reads given up on, kept out of use for a while so a
+    // late reply can't match a later read (see send_firmware_read()). Outside
+    // fwupdate because they must survive begin_firmware_download().
+    static constexpr uint32_t FW_TID_QUARANTINE_MS = 10000;
+    uint32_t fw_tid_quarantined_ = 0;
+    uint32_t fw_tid_abandoned_ms_[32] = {};
+    void abandon_firmware_read();
 
     struct dynamic_node_allocation
     {
@@ -320,7 +330,7 @@ public:
     /* Inspect current download state. */
     bool firmware_download_active() const { return fwupdate.node_id != 0; }
     uint32_t firmware_download_offset() const { return fwupdate.offset; }
-    void firmware_download_finish() { fwupdate.node_id = 0; }
+    void firmware_download_finish();
 
     /*
         Override the health / mode / VSSC reported by send_NodeStatus().
