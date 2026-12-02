@@ -134,6 +134,13 @@ private:
     size_t getParameterIndex(const char *name, size_t name_len);
 
 public:
+    /*
+        True if this boot followed an independent-watchdog reset. The app
+        init()s clear the MCU's reset flags (see take_reset_cause() in
+        dronecan.cpp), so use this rather than IWatchdog.isReset() after init().
+    */
+    static bool watchdog_reset();
+
     struct parameter
     {
         const char *name;
