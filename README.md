@@ -5,7 +5,14 @@ DroneCAN library for Arduino on STM32, bundling everything needed to send and re
 ## Contents
 
 - `src/` — Beyond Robotix DroneCAN wrapper: the `DroneCAN` class, parameter storage, firmware update, and board-specific CAN drivers (L4 bxCAN, H7 FDCAN).
-- `dronecan/` — DSDL-generated message types (`uavcan.protocol.*`, `uavcan.equipment.*`, `dronecan.*`). Regenerate via `tools/dronecan/` in the [mono workspace](https://github.com/BeyondRobotix/ArduinoDroneCAN_Mono).
+- `dronecan/` — DSDL-generated message types (`uavcan.*`, `dronecan.*`, `ardupilot.*`), generated with [dronecan_dsdlc](https://github.com/dronecan/dronecan_dsdlc) from [dronecan/DSDL](https://github.com/dronecan/DSDL):
+
+  ```sh
+  pip install empy==3.3.4 pexpect dronecan
+  python dronecan_dsdlc.py -O out <DSDL>/ardupilot <DSDL>/uavcan <DSDL>/dronecan
+  ```
+
+  Replace `dronecan/include` and `dronecan/src` with `out/include` and `out/src`, then add a `REGISTER_UAVCAN_TYPE` line in `src/simple_dronecanmessages.h` for each new broadcast message so `sendUavcanMsg` accepts it.
 - `libcanard/` — upstream libcanard CAN transport.
 - `acanfd-stm32/` — FDCAN driver for H7, vendored from [pierremolinaro/acanfd-stm32](https://github.com/pierremolinaro/acanfd-stm32). Examples and extras dropped; source + license retained.
 
